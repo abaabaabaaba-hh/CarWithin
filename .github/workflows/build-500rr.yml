@@ -1,0 +1,96 @@
+name: build-500rr
+
+# 在 GitHub 托管的 macOS 上把 ZX-MOTO 分支（张雪500RR 25/26款适配）编译成未签名 ipa。
+# 产物不含任何签名材料与配件认证身份；签名安装用 Sideloadly / AltStore 完成。
+# 身份获取：先安装官方 v1.0.6 包（内含配件认证身份，会保存到 Keychain），
+# 再以相同 Bundle ID 覆盖安装本产物，Keychain 身份保留；或用 App 内导入功能手动导入。
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Bundle ID（默认与官方公开包一致，覆盖安装可保留 Keychain 身份）"
+        required: false
+        default: "com.hanlinzhou.SameDeviceCarPlayPoC"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 生成 Xcode 工程
+        run: python3 Tools/generate_project.py
+
+      - name: 协议冒烟测试
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          bash Tools/test_tailing.sh
+          bash Tools/test_motorcycle.sh
+
+      - name: 编译未签名 ipa
+        env:
+          INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+        run: |
+          set -euo pipefail
+          BUNDLE_ID="${INPUT_BUNDLE_ID:-com.hanlinzhou.SameDeviceCarPlayPoC}"
+          echo "Bundle ID = $BUNDLE_ID"
+
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            -derivedDataPath build/source \
+            -archivePath build/TDSCarKit.xcarchive \
+            archive
+
+          APP="build/TDSCarKit.xcarchive/Products/Applications/TDSCarKit.app"
+          test -d "$APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry CarWithin-500rr-unsigned.ipa Payload
+          ls -lh CarWithin-500rr-unsigned.ipa
+
+      - name: 上传 ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-500rr-unsigned-ipa
+          path: build/CarWithin-500rr-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 发布到 Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_NUM: ${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          IPA=build/CarWithin-500rr-unsigned.ipa
+          if unzip -l "$IPA" | grep -Eq 'certificate\.p7b|leaf\.cer|private\.x963'; then
+            echo "::error::检出配件认证身份文件，已阻止发布。"
+            exit 1
+          fi
+          TAG="zx500rr-build-${RUN_NUM}"
+          NOTES="GitHub 云端打包的未签名 ipa（分支 ZX-MOTO，含张雪500RR 2025/26 款仪表适配入口，提交 ${SHA:0:7}）。不含配件认证身份：先用 Sideloadly 安装官方 v1.0.6 包并启动一次（身份存入 Keychain），再以相同 Bundle ID 覆盖安装本包；或用 App 内导入功能手动导入身份文件。"
+          gh release create "$TAG" \
+            "$IPA" \
+            --title "CarWithin zx500rr build ${RUN_NUM}" \
+            --notes "$NOTES" \
+            --target "$SHA"
+          echo "Release URL: $(gh release view "$TAG" --json url -q .url)"
