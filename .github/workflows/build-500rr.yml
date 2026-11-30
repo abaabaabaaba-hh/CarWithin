@@ -1,15 +1,12 @@
-name: build-500rr
+﻿name: build-500rr
 
-# 在 GitHub 托管的 macOS 上把 ZX-MOTO 分支（张雪500RR 25/26款适配）编译成未签名 ipa。
-# 产物不含任何签名材料与配件认证身份；签名安装用 Sideloadly / AltStore 完成。
-# 身份获取：先安装官方 v1.0.6 包（内含配件认证身份，会保存到 Keychain），
-# 再以相同 Bundle ID 覆盖安装本产物，Keychain 身份保留；或用 App 内导入功能手动导入。
-
+# 鍦?GitHub 鎵樼鐨?macOS 涓婃妸 ZX-MOTO 鍒嗘敮锛堝紶闆?00RR 25/26娆鹃€傞厤锛夌紪璇戞垚鏈鍚?ipa銆?# 浜х墿涓嶅惈浠讳綍绛惧悕鏉愭枡涓庨厤浠惰璇佽韩浠斤紱绛惧悕瀹夎鐢?Sideloadly / AltStore 瀹屾垚銆?# 韬唤鑾峰彇锛氬厛瀹夎瀹樻柟 v1.0.6 鍖咃紙鍐呭惈閰嶄欢璁よ瘉韬唤锛屼細淇濆瓨鍒?Keychain锛夛紝
+# 鍐嶄互鐩稿悓 Bundle ID 瑕嗙洊瀹夎鏈骇鐗╋紝Keychain 韬唤淇濈暀锛涙垨鐢?App 鍐呭鍏ュ姛鑳芥墜鍔ㄥ鍏ャ€?
 on:
   workflow_dispatch:
     inputs:
       bundle_id:
-        description: "Bundle ID（默认与官方公开包一致，覆盖安装可保留 Keychain 身份）"
+        description: "Bundle ID锛堥粯璁や笌瀹樻柟鍏紑鍖呬竴鑷达紝瑕嗙洊瀹夎鍙繚鐣?Keychain 韬唤锛?
         required: false
         default: "com.hanlinzhou.SameDeviceCarPlayPoC"
 
@@ -18,24 +15,23 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 40
 
     steps:
-      - name: 检出源码
-        uses: actions/checkout@v4
+      - name: 妫€鍑烘簮鐮?        uses: actions/checkout@v4
 
-      - name: 生成 Xcode 工程
+      - name: 鐢熸垚 Xcode 宸ョ▼
         run: python3 Tools/generate_project.py
 
-      - name: 协议冒烟测试
+      - name: 鍗忚鍐掔儫娴嬭瘯
         continue-on-error: true
         run: |
           set -o pipefail
           bash Tools/test_tailing.sh
           bash Tools/test_motorcycle.sh
 
-      - name: 编译未签名 ipa
+      - name: 缂栬瘧鏈鍚?ipa
         env:
           INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
         run: |
@@ -66,7 +62,7 @@ jobs:
           zip -qry CarWithin-500rr-unsigned.ipa Payload
           ls -lh CarWithin-500rr-unsigned.ipa
 
-      - name: 上传 ipa artifact
+      - name: 涓婁紶 ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: CarWithin-500rr-unsigned-ipa
@@ -74,7 +70,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: 发布到 Releases
+      - name: 鍙戝竷鍒?Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUM: ${{ github.run_number }}
@@ -83,11 +79,11 @@ jobs:
           set -euo pipefail
           IPA=build/CarWithin-500rr-unsigned.ipa
           if unzip -l "$IPA" | grep -Eq 'certificate\.p7b|leaf\.cer|private\.x963'; then
-            echo "::error::检出配件认证身份文件，已阻止发布。"
+            echo "::error::妫€鍑洪厤浠惰璇佽韩浠芥枃浠讹紝宸查樆姝㈠彂甯冦€?
             exit 1
           fi
           TAG="zx500rr-build-${RUN_NUM}"
-          NOTES="GitHub 云端打包的未签名 ipa（分支 ZX-MOTO，含张雪500RR 2025/26 款仪表适配入口，提交 ${SHA:0:7}）。不含配件认证身份：先用 Sideloadly 安装官方 v1.0.6 包并启动一次（身份存入 Keychain），再以相同 Bundle ID 覆盖安装本包；或用 App 内导入功能手动导入身份文件。"
+          NOTES="GitHub 浜戠鎵撳寘鐨勬湭绛惧悕 ipa锛堝垎鏀?ZX-MOTO锛屽惈寮犻洩500RR 2025/26 娆句华琛ㄩ€傞厤鍏ュ彛锛屾彁浜?${SHA:0:7}锛夈€備笉鍚厤浠惰璇佽韩浠斤細鍏堢敤 Sideloadly 瀹夎瀹樻柟 v1.0.6 鍖呭苟鍚姩涓€娆★紙韬唤瀛樺叆 Keychain锛夛紝鍐嶄互鐩稿悓 Bundle ID 瑕嗙洊瀹夎鏈寘锛涙垨鐢?App 鍐呭鍏ュ姛鑳芥墜鍔ㄥ鍏ヨ韩浠芥枃浠躲€?
           gh release create "$TAG" \
             "$IPA" \
             --title "CarWithin zx500rr build ${RUN_NUM}" \
