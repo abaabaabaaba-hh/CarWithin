@@ -1,12 +1,15 @@
-﻿name: build-500rr
+name: build-500rr
 
-# 鍦?GitHub 鎵樼鐨?macOS 涓婃妸 ZX-MOTO 鍒嗘敮锛堝紶闆?00RR 25/26娆鹃€傞厤锛夌紪璇戞垚鏈鍚?ipa銆?# 浜х墿涓嶅惈浠讳綍绛惧悕鏉愭枡涓庨厤浠惰璇佽韩浠斤紱绛惧悕瀹夎鐢?Sideloadly / AltStore 瀹屾垚銆?# 韬唤鑾峰彇锛氬厛瀹夎瀹樻柟 v1.0.6 鍖咃紙鍐呭惈閰嶄欢璁よ瘉韬唤锛屼細淇濆瓨鍒?Keychain锛夛紝
-# 鍐嶄互鐩稿悓 Bundle ID 瑕嗙洊瀹夎鏈骇鐗╋紝Keychain 韬唤淇濈暀锛涙垨鐢?App 鍐呭鍏ュ姛鑳芥墜鍔ㄥ鍏ャ€?
+# Build ZX-MOTO branch (Zhangxue 500RR 25/26 adaptation) as unsigned ipa on macOS runner.
+# No signing material, no accessory identity bundled. Sign & install with Sideloadly/AltStore.
+# Identity: install official v1.0.6 ipa first (stores MFi identity into Keychain), then
+# sideload this build with the SAME bundle id to keep the identity; or import in-app.
+
 on:
   workflow_dispatch:
     inputs:
       bundle_id:
-        description: "Bundle ID锛堥粯璁や笌瀹樻柟鍏紑鍖呬竴鑷达紝瑕嗙洊瀹夎鍙繚鐣?Keychain 韬唤锛?
+        description: "Bundle ID (default = official public build, keeps Keychain identity)"
         required: false
         default: "com.hanlinzhou.SameDeviceCarPlayPoC"
 
@@ -19,19 +22,20 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: 妫€鍑烘簮鐮?        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: 鐢熸垚 Xcode 宸ョ▼
+      - name: Generate Xcode project
         run: python3 Tools/generate_project.py
 
-      - name: 鍗忚鍐掔儫娴嬭瘯
+      - name: Protocol smoke tests
         continue-on-error: true
         run: |
           set -o pipefail
           bash Tools/test_tailing.sh
           bash Tools/test_motorcycle.sh
 
-      - name: 缂栬瘧鏈鍚?ipa
+      - name: Build unsigned ipa
         env:
           INPUT_BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
         run: |
@@ -62,7 +66,7 @@ jobs:
           zip -qry CarWithin-500rr-unsigned.ipa Payload
           ls -lh CarWithin-500rr-unsigned.ipa
 
-      - name: 涓婁紶 ipa artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: CarWithin-500rr-unsigned-ipa
@@ -70,7 +74,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: 鍙戝竷鍒?Releases
+      - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUM: ${{ github.run_number }}
@@ -79,14 +83,13 @@ jobs:
           set -euo pipefail
           IPA=build/CarWithin-500rr-unsigned.ipa
           if unzip -l "$IPA" | grep -Eq 'certificate\.p7b|leaf\.cer|private\.x963'; then
-            echo "::error::妫€鍑洪厤浠惰璇佽韩浠芥枃浠讹紝宸查樆姝㈠彂甯冦€?
+            echo "::error::accessory identity files detected, refusing to publish"
             exit 1
           fi
           TAG="zx500rr-build-${RUN_NUM}"
-          NOTES="GitHub 浜戠鎵撳寘鐨勬湭绛惧悕 ipa锛堝垎鏀?ZX-MOTO锛屽惈寮犻洩500RR 2025/26 娆句华琛ㄩ€傞厤鍏ュ彛锛屾彁浜?${SHA:0:7}锛夈€備笉鍚厤浠惰璇佽韩浠斤細鍏堢敤 Sideloadly 瀹夎瀹樻柟 v1.0.6 鍖呭苟鍚姩涓€娆★紙韬唤瀛樺叆 Keychain锛夛紝鍐嶄互鐩稿悓 Bundle ID 瑕嗙洊瀹夎鏈寘锛涙垨鐢?App 鍐呭鍏ュ姛鑳芥墜鍔ㄥ鍏ヨ韩浠芥枃浠躲€?
+          NOTES="Unsigned ipa built from ZX-MOTO branch (Zhangxue 500RR 2025/26 dashboard support), commit ${SHA:0:7}. No accessory identity inside: install official v1.0.6 ipa first to seed Keychain identity, then sideload this build with the same bundle id; or import identity files in-app."
           gh release create "$TAG" \
             "$IPA" \
             --title "CarWithin zx500rr build ${RUN_NUM}" \
             --notes "$NOTES" \
             --target "$SHA"
-          echo "Release URL: $(gh release view "$TAG" --json url -q .url)"
