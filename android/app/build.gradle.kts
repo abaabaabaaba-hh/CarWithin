@@ -13,8 +13,8 @@ android {
         applicationId = "com.xmz28.carwithin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.7"
+        versionCode = 4
+        versionName = "1.0.7-zx500rr"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -24,6 +24,8 @@ android {
             optimization {
                 enable = false
             }
+            // CI convenience signing so the release APK installs directly on a device.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

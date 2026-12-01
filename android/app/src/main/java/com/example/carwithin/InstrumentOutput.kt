@@ -12,14 +12,27 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_FIVE("九号 5 寸", StreamProfile.defaults()),
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
-    ZEEHO("极核 6.2 寸", StreamProfile.zeeho62());
+    ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
+    ZXMOTO_25("张雪 500RR（25 款）", StreamProfile.zxmoto()),
+    ZXMOTO_26("张雪 500RR（26 款）", StreamProfile.zxmoto());
 
     val supportsVehicleBle get() = this == NINEBOT_JPEG || this == NINEBOT_FIVE || this == NINEBOT_SEVEN
+
+    /** ZXMOTO meters expose a plain Wi-Fi AP instead of Wi-Fi Direct, so P2P discovery never lists them. */
+    val isZxMoto get() = this == ZXMOTO_25 || this == ZXMOTO_26
+
+    /** 2025 model defaults to 192.168.13.1, the 2026 model to 192.168.21.1 (meter gateway). */
+    val zxMotoPresetAddress get() = when (this) {
+        ZXMOTO_25 -> "192.168.13.1"
+        ZXMOTO_26 -> "192.168.21.1"
+        else -> null
+    }
 
     fun matches(name: String?) = when (this) {
         NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
         TAILING -> DeviceCatalog.tailingCandidate(name)
         ZEEHO -> DeviceCatalog.zeehoCandidate(name)
+        ZXMOTO_25, ZXMOTO_26 -> DeviceCatalog.zxmotoCandidate(name)
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 }

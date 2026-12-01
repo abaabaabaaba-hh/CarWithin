@@ -132,7 +132,69 @@ class ProjectionService : Service() {
             .onFailure { record("设备缺少完整名称或地址") }
     }
 
-    internal fun disconnect() = p2p.disconnect()
+    internal fun disconnect() {
+        if (state.value.model.isZxMoto && route != null) {
+            // ZXMOTO rides a plain Wi-Fi network; there is no P2P group to tear down.
+            stopOutput()
+            route = null
+            mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接") }
+            return
+        }
+        p2p.disconnect()
+    }
+
+    /** The 500RR meter is a normal Wi-Fi AP: the user joins ZXMOTO-* in system settings, we build a route. */
+    internal fun connectZxMoto(address: String? = null) {
+        val model = state.value.model
+        if (!model.isZxMoto || state.value.connecting || route != null) return
+        val preset = model.zxMotoPresetAddress ?: return
+        val saved = settings.getString("zx_address_${model.name}", null)
+        val wanted = address?.trim().takeUnless { it.isNullOrEmpty() } ?: saved ?: preset
+        mutableState.update { it.copy(connecting = true, connection = "正在检查仪表 Wi-Fi…") }
+        sender.execute {
+            val found = findZxMotoRoute(model, wanted)
+            main.post {
+                if (found == null) {
+                    mutableState.update { it.copy(connecting = false, connection = "未找到 ${wanted}，请先在系统设置加入 ZXMOTO Wi-Fi") }
+                    record("张雪连接失败：当前 Wi-Fi 不是 ZXMOTO 热点")
+                    return@post
+                }
+                if (state.value.model != model || route != null) return@post
+                stopOutput()
+                route = found
+                settings.edit().putString("zx_address_${model.name}", found.remote().hostAddress).apply()
+                mutableState.update { it.copy(
+                    connected = true,
+                    connecting = false,
+                    connection = "已连接 ${found.target().name()} ${found.remote().hostAddress}",
+                ) }
+                record("张雪路由就绪：${found.local().hostAddress} → ${found.remote().hostAddress}")
+                if (autoOutput) startOutput(false)
+            }
+        }
+    }
+
+    private fun findZxMotoRoute(model: InstrumentModel, wanted: String): P2pController.Route? {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return null
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue
+            val props = cm.getLinkProperties(network) ?: continue
+            val wifiInfo = caps.transportInfo as? android.net.wifi.WifiInfo
+            val ssid = wifiInfo?.ssid?.removeSurrounding("\"")
+            if (ssid != null && !ssid.startsWith("ZXMOTO", ignoreCase = true)) continue
+            val local = props.linkAddresses.firstNotNullOfOrNull { addr ->
+                (addr.address as? java.net.Inet4Address)?.takeIf { !it.isLoopbackAddress }
+            } ?: continue
+            val remote = runCatching { java.net.InetAddress.getByName(wanted) }.getOrNull()
+                as? java.net.Inet4Address ?: continue
+            val name = ssid ?: "ZXMOTO"
+            val target = runCatching { Target(name, "00:00:00:00:00:00") }
+                .getOrElse { Target("ZXMOTO", "00:00:00:00:00:00") }
+            return P2pController.Route(target, props.interfaceName, local, remote, network)
+        }
+        return null
+    }
 
     private fun vehicleTargetKey(): String? = vehicleBle.state.value.saved?.let {
         "vehicle_route_${it.address}_${state.value.model.name}"

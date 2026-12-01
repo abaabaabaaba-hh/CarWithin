@@ -12,4 +12,8 @@ public final class DeviceCatalog {
     public static boolean tailingCandidate(String name) {
         return name!=null && name.matches("TL-DASH-[A-Fa-f0-9]{6}");
     }
+    /** Zhangxue 500RR meters broadcast a ZXMOTO-* Wi-Fi AP (2026 model: ZXMOTO-xxxxxx). */
+    public static boolean zxmotoCandidate(String name) {
+        return name!=null && name.matches("ZXMOTO[-_A-Za-z0-9]{0,16}");
+    }
 }

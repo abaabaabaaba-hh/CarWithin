@@ -39,6 +39,7 @@ public final class MirrorSession {
     private volatile boolean stopped;
     private volatile DatagramSocket video,control;
     private volatile TailingConnection tailing;
+    private volatile ZxMotoConnection zxmoto;
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
@@ -53,6 +54,8 @@ public final class MirrorSession {
             if(profile.transport()==StreamProfile.Transport.ZEEHO_TCP)connection.cancelVideoRead();
             else connection.close();
         }
+        ZxMotoConnection zx=zxmoto;
+        if(zx!=null)zx.close();
 
     }
     private DatagramSocket socket(int port) throws Exception {
@@ -71,22 +74,35 @@ public final class MirrorSession {
         boolean zeeho=profile.transport()==StreamProfile.Transport.ZEEHO_TCP && route!=null;
         TailingConnection pxc=zeeho?new TailingConnection(context,route,profile,listener):null;
         tailing=pxc;
+        boolean zx=profile.transport()==StreamProfile.Transport.ZXMOTO_TCP && route!=null;
+        ZxMotoConnection zxc=zx?new ZxMotoConnection(route,profile,listener):null;
+        zxmoto=zxc;
         MediaCodec codec=null;GpuEncoderSurface gpu=null;Bitmap bitmap=null;FileOutputStream saved=null;
         long[] packets={0},bytes={0};int frames=0,replies=0,counter=0;long lastReply=0;
         try {
             if(stopped)return;
             boolean self=route==null;
+            int zxFps=profile.fps(),zxBitrate=profile.bitrate(),zxW=profile.width(),zxH=profile.height();
             if(pxc!=null)pxc.start();
+            else if(zxc!=null) {
+                ZxMotoConnection.MediaSize size=zxc.start();
+                zxW=size.width();zxH=size.height();zxFps=size.fps();zxBitrate=size.bitrate();
+                if(zxW%2!=0)zxW++;
+                if(zxH%2!=0)zxH++;
+                if(zxW<64||zxH<64||zxW>1920||zxH>1920)
+                    throw new IOException("仪表协商尺寸不可用："+size.width()+"×"+size.height());
+                listener.stats("ZXMOTO 已连接 · "+zxW+"×"+zxH+"@"+zxFps+" · 等待画面…");
+            }
             else if(!self) {
                 video=socket(5012);control=socket(5013);
                 listener.log("UDP 已绑定 "+route.local().getHostAddress()+":5012/5013 → "+route.remote().getHostAddress()+
                     (route.network()==null?"（P2P 本地地址绑定）":"（P2P Network 绑定）"));
             }
             if(capture!=null)saved=new FileOutputStream(capture);
-            int width=profile.width(),height=profile.height();
+            int width=zxW,height=zxH;
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE,profile.bitrate());format.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
+            format.setInteger(MediaFormat.KEY_BIT_RATE,zxBitrate);format.setInteger(MediaFormat.KEY_FRAME_RATE,zxFps);
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             format.setInteger(MediaFormat.KEY_LATENCY,1); // Encoder hint; actual support is device dependent.
@@ -110,7 +126,7 @@ public final class MirrorSession {
                 codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
-            listener.log("编码器 "+name+"，"+width+"×"+height+" Baseline / "+profile.fps()+"fps / "+profile.bitrate()/1000+"kbps；约每0.5秒请求关键帧");
+            listener.log("编码器 "+name+"，"+width+"×"+height+" Baseline / "+zxFps+"fps / "+zxBitrate/1000+"kbps；约每0.5秒请求关键帧");
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
@@ -147,6 +163,7 @@ public final class MirrorSession {
             byte[] csd=new byte[0];ByteArrayOutputStream partial=new ByteArrayOutputStream();
             long partialPts=-1;boolean partialKey=false;int submitted=0;
             long began=SystemClock.elapsedRealtime(),nextFrame=began,nextBeat=began+1000,nextSync=began+500,nextStats=began+1000,firstPts=-1,lastSubmittedAt=-1;
+            long nextZxSize=began+2000;
             Map<Integer,Long> probes=new LinkedHashMap<>();
             long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0;
             record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh) {}
@@ -207,7 +224,11 @@ public final class MirrorSession {
                     long timestamp=Math.max(0,(info.presentationTimeUs-firstPts)/1000);
                     if(saved!=null)saved.write(data);
                     long sendStartedNs=SystemClock.elapsedRealtimeNanos();
-                    if(pxc!=null) {
+                    if(zxc!=null) {
+                        zxc.sendAvc(data);
+                        packets[0]++;
+                        bytes[0]+=data.length;
+                    } else if(pxc!=null) {
                         pxc.sendAvc(data);
                         packets[0]++;
                         bytes[0]+=data.length;
@@ -228,6 +249,10 @@ public final class MirrorSession {
                 }
                 now=SystemClock.elapsedRealtime();
                 long fresh=source.freshFrames();sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh);
+                if(zxc!=null){
+                    zxc.checkHealth();
+                    if(now>=nextZxSize){zxc.sendWidthHeight(width,height);nextZxSize=now+2000;}
+                }
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
                         DatagramPacket ack=new DatagramPacket(new byte[2048],2048);
@@ -254,8 +279,8 @@ public final class MirrorSession {
                 if(now>=nextStats) {
                     long elapsed=Math.max(1,now-lastStatsAt);
                     String rates=String.format(Locale.US,"来源 %.1f FPS · 编码 %.1f FPS",(sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed);
-                    listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(zeeho?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
-                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧": "仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
+                    listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(zeeho||zxc!=null?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
+                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":zxc!=null?"Erya 已发送 "+packets[0]+" 帧": "仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+profile.fps()+" FPS");
                     if(kcpRef!=null)listener.log("KCP待确认/排队："+kcpRef.waitSnd()+"段");
                     listener.log(String.format(Locale.US,"手机耗时：画面合成+输入准备 %.1f ms/帧，编码提交至输出 %.1f ms/帧，待编码 %d 帧（非端到端延迟）",
@@ -278,6 +303,7 @@ public final class MirrorSession {
         } catch(Exception e) {if(!stopped)listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());}
         finally {
             if(pxc!=null){pxc.finishMedia();pxc.close();tailing=null;}
+            if(zxc!=null){zxc.close();zxmoto=null;}
             if(control!=null) {try {byte[] b=NinebotProtocol.bye();control.send(new DatagramPacket(b,b.length));}catch(Exception ignored){} control.close();control=null;}
             if(video!=null){video.close();video=null;}
             if(codec!=null){try{codec.stop();}catch(Exception ignored){}codec.release();}
