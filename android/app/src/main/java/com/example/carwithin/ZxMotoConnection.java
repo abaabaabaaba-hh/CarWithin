@@ -141,14 +141,15 @@ final class ZxMotoConnection implements AutoCloseable {
         }
         message = socket;
         try {
-            JSONObject body = new JSONObject()
-                .put("fun", "time")
-                .put("data", new JSONObject()
-                    .put("timeZone", String.valueOf(TimeZone.getDefault().getRawOffset() / 3600000))
-                    .put("timestamp", String.valueOf(System.currentTimeMillis() / 1000)));
+            JSONObject data = new JSONObject();
+            data.put("timeZone", String.valueOf(TimeZone.getDefault().getRawOffset() / 3600000));
+            data.put("timestamp", String.valueOf(System.currentTimeMillis() / 1000));
+            JSONObject body = new JSONObject();
+            body.put("fun", "time");
+            body.put("data", data);
             write(socket, eyFrame(body.toString()));
             listener.log("ZXMOTO 消息通道已连接 " + remote + ":" + DEFAULT_MESSAGE_PORT);
-        } catch (IOException e) {
+        } catch (IOException | org.json.JSONException e) {
             listener.log("ZXMOTO 时间同步发送失败：" + e.getMessage());
         }
         threads.execute(() -> messageLoop(socket));
